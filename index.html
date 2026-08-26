@@ -73,7 +73,9 @@
 <div id="status"></div>
 
 <script>
-  const WEBHOOK_URL = "https://eobayz24arjsp86.m.pipedream.net";
+  // Cloudflare Worker proxy — holds the GitHub token server-side, out of view.
+  // See cloudflare-worker/ and CLOUDFLARE_SETUP.md for deploy instructions.
+  const WEBHOOK_URL = "https://notion-routine-dispatch.yaroshykkatya.workers.dev";
 
   const params = new URLSearchParams(window.location.search);
   const pageId = params.get("page_id");
@@ -109,10 +111,10 @@
       if (res.ok) {
         setStatus("✅ Готово! Перевір картку за кілька хвилин", "ok");
       } else {
-        setStatus(`⚠️ Помилка (${res.status}). Спробуй ще раз`, "err");
+        setStatus(`⚠️ Помилка (${res.status}). Онови чекбокс "${label}" на картці вручну — автоматика підхопить його протягом 15 хв`, "err");
       }
     } catch (e) {
-      setStatus("⚠️ Не вдалося з'єднатись. Перевір інтернет", "err");
+      setStatus(`⚠️ Не вдалося з'єднатись. Онови чекбокс "${label}" на картці вручну — автоматика підхопить його протягом 15 хв`, "err");
     } finally {
       btn.classList.remove("loading");
       setTimeout(() => {
