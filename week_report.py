@@ -20,6 +20,7 @@
 import os
 import sys
 import json
+import time
 import datetime as dt
 from typing import Any
 
@@ -38,6 +39,13 @@ TYPE_PROP = os.environ.get("TYPE_PROP", "Тип")                # select
 TYPE_VALUE = os.environ.get("TYPE_VALUE", "🔄 Routine")
 
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
+# Запасні моделі (через кому) — якщо основна перевантажена (503/429)
+GEMINI_FALLBACK_MODELS = [m.strip() for m in os.environ.get(
+    "GEMINI_FALLBACK_MODELS", "gemini-flash-latest,gemini-flash-lite-latest"
+).split(",") if m.strip()]
+GEMINI_RETRIES = int(os.environ.get("GEMINI_RETRIES", "4"))   # спроб на модель
+# Тимчасові помилки, які має сенс повторити
+RETRYABLE = {429, 500, 502, 503, 504}
 
 NOTION_VERSION = "2025-09-03"
 REPORT_MARKER = "🧾 Міні-звіт за тиждень"
@@ -226,18 +234,52 @@ def build_digest(categories: list[dict]) -> tuple[str, dict]:
     return "\n".join(lines), stats
 
 
-def gemini(prompt: str) -> dict:
+def gemini_call(model: str, prompt: str) -> requests.Response:
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}")
+           f"{model}:generateContent?key={GEMINI_API_KEY}")
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.3, "response_mime_type": "application/json"},
     }
-    r = requests.post(url, json=body, timeout=120)
-    if r.status_code >= 400:
-        raise RuntimeError(f"Gemini {r.status_code}: {r.text[:500]}")
-    text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-    return json.loads(text.replace("```json", "").replace("```", "").strip())
+    return requests.post(url, json=body, timeout=120)
+
+
+def gemini(prompt: str) -> dict:
+    """Кличе Gemini з повторами (експоненційна пауза) і запасними моделями.
+
+    503 «model is currently experiencing high demand» — тимчасова штука,
+    тож спершу чекаємо й пробуємо ще, а потім переходимо на іншу модель.
+    """
+    last_err = ""
+    models = [GEMINI_MODEL] + [m for m in GEMINI_FALLBACK_MODELS if m != GEMINI_MODEL]
+    for model in models:
+        for attempt in range(1, GEMINI_RETRIES + 1):
+            try:
+                r = gemini_call(model, prompt)
+            except requests.RequestException as e:
+                status, last_err = None, f"Gemini {model}: {e}"
+            else:
+                if r.status_code < 400:
+                    try:
+                        text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                        return json.loads(text.replace("```json", "").replace("```", "").strip())
+                    except (KeyError, IndexError, ValueError) as e:
+                        # порожня/обрізана відповідь — теж варто повторити
+                        status, last_err = None, f"Gemini {model}: погана відповідь ({e}): {r.text[:300]}"
+                else:
+                    status, last_err = r.status_code, f"Gemini {model} {r.status_code}: {r.text[:500]}"
+                    if status not in RETRYABLE:
+                        # 400/403/404 — повтор не допоможе; 404 = модель не існує → наступна
+                        if status == 404:
+                            break
+                        raise RuntimeError(last_err)
+            if attempt < GEMINI_RETRIES:
+                wait = 2 ** attempt * 5   # 10, 20, 40 с
+                log(f"   ⚠ {last_err.splitlines()[0][:120]} — повтор через {wait} с "
+                    f"({attempt}/{GEMINI_RETRIES})")
+                time.sleep(wait)
+        log(f"   ⚠ модель {model} недоступна, пробую наступну")
+    raise RuntimeError(last_err)
 
 
 # ---------------------------------------------------------------- запис у Notion
