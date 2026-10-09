@@ -20,6 +20,7 @@
 import os
 import sys
 import json
+import time
 import datetime as dt
 from typing import Any
 
@@ -38,6 +39,11 @@ TYPE_PROP = os.environ.get("TYPE_PROP", "Тип")                # select
 TYPE_VALUE = os.environ.get("TYPE_VALUE", "🔄 Routine")
 
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
+# Запасна модель на випадок перевантаження основної (порожньо = без фолбеку)
+GEMINI_FALLBACK_MODEL = os.environ.get("GEMINI_FALLBACK_MODEL", "").strip()
+GEMINI_RETRIES = int(os.environ.get("GEMINI_RETRIES", "5"))
+# Тимчасові помилки, які має сенс повторити (перевантаження, ліміти, збої)
+RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 NOTION_VERSION = "2025-09-03"
 REPORT_MARKER = "🧾 Міні-звіт за тиждень"
@@ -226,18 +232,45 @@ def build_digest(categories: list[dict]) -> tuple[str, dict]:
     return "\n".join(lines), stats
 
 
-def gemini(prompt: str) -> dict:
+def gemini_call(model: str, prompt: str) -> dict:
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}")
+           f"{model}:generateContent?key={GEMINI_API_KEY}")
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.3, "response_mime_type": "application/json"},
     }
-    r = requests.post(url, json=body, timeout=120)
-    if r.status_code >= 400:
-        raise RuntimeError(f"Gemini {r.status_code}: {r.text[:500]}")
-    text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-    return json.loads(text.replace("```json", "").replace("```", "").strip())
+    last_err = ""
+    for attempt in range(1, GEMINI_RETRIES + 1):
+        try:
+            r = requests.post(url, json=body, timeout=120)
+        except requests.RequestException as e:
+            last_err = f"мережа: {e}"
+        else:
+            if r.status_code < 400:
+                text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                return json.loads(text.replace("```json", "").replace("```", "").strip())
+            if r.status_code not in RETRY_STATUSES:
+                raise RuntimeError(f"Gemini {model} {r.status_code}: {r.text[:500]}")
+            last_err = f"{r.status_code}: {r.text[:500]}"
+        if attempt < GEMINI_RETRIES:
+            delay = min(5 * 2 ** (attempt - 1), 60)   # 5, 10, 20, 40, 60 с
+            log(f"   ⏳ Gemini {model} недоступна ({last_err[:60].splitlines()[0]}…), "
+                f"спроба {attempt}/{GEMINI_RETRIES}, чекаю {delay} с")
+            time.sleep(delay)
+    raise RuntimeError(f"Gemini {model} {last_err}")
+
+
+def gemini(prompt: str) -> dict:
+    try:
+        return gemini_call(GEMINI_MODEL, prompt)
+    except RuntimeError as e:
+        if not GEMINI_FALLBACK_MODEL or GEMINI_FALLBACK_MODEL == GEMINI_MODEL:
+            raise
+        log(f"   ⚠ основна модель не відповіла, пробую {GEMINI_FALLBACK_MODEL}")
+        try:
+            return gemini_call(GEMINI_FALLBACK_MODEL, prompt)
+        except RuntimeError as e2:
+            raise RuntimeError(f"{e}\n   фолбек: {e2}") from e2
 
 
 # ---------------------------------------------------------------- запис у Notion
