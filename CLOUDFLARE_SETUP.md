@@ -8,8 +8,9 @@
 
 1. https://github.com/settings/personal-access-tokens/new
 2. Repository access → Only select repositories → `Kaate3/notion-routine`
-3. Permissions → Actions → **Read and write**
-4. Generate token, скопіюй значення (`github_pat_...`)
+3. Permissions → Repository permissions → **Contents → Read and write** (саме його вимагає `repository_dispatch`; Metadata: Read-only додасться автоматично)
+4. Expiration — постав максимальний строк (або No expiration), інакше після закінчення кнопки почнуть повертати **401**
+5. Generate token, скопіюй значення (`github_pat_...`)
 
 ## 2. Встанови Wrangler (CLI Cloudflare)
 
@@ -52,3 +53,15 @@ const WEBHOOK_URL = "https://ВСТАВ_СЮДИ_URL_ВОРКЕРА.workers.dev"
 на реальний URL з кроку 4, закомить і запуш.
 
 Готово — кнопки в Notion відтепер б'ють у твій власний Worker, який ховає токен і безкоштовно форвардить запит у GitHub Actions.
+
+## Якщо кнопка показує «Помилка (401)»
+
+401 = GitHub не прийняв токен (прострочений, відкликаний, або вставлений з помилкою). Створи новий токен (крок 1) і онови секрет:
+
+```bash
+cd cloudflare-worker
+wrangler secret put GITHUB_TOKEN
+wrangler deploy
+```
+
+Або без CLI: Cloudflare Dashboard → Workers & Pages → `notion-routine-dispatch` → Settings → Variables and Secrets → `GITHUB_TOKEN` → Edit → встав новий токен → Deploy.

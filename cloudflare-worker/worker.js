@@ -38,11 +38,16 @@ export default {
       return new Response("Missing or invalid page_id/task", { status: 400, headers: cors });
     }
 
+    const token = (env.GITHUB_TOKEN || "").trim();
+    if (!token) {
+      return new Response("GITHUB_TOKEN secret is not set in the Worker", { status: 500, headers: cors });
+    }
+
     const ghRes = await fetch(`https://api.github.com/repos/${REPO}/dispatches`, {
       method: "POST",
       headers: {
         "Accept": "application/vnd.github+json",
-        "Authorization": `Bearer ${env.GITHUB_TOKEN}`,
+        "Authorization": `Bearer ${token}`,
         "X-GitHub-Api-Version": "2022-11-28",
         "Content-Type": "application/json",
         "User-Agent": "notion-routine-worker",
@@ -50,6 +55,13 @@ export default {
       body: JSON.stringify({ event_type: eventType, client_payload: { page_id } }),
     });
 
-    return new Response(null, { status: ghRes.status, headers: cors });
+    if (ghRes.ok) {
+      return new Response(null, { status: 204, headers: cors });
+    }
+
+    // Pass GitHub's error message through so the button page can show it.
+    let detail = await ghRes.text();
+    try { detail = JSON.parse(detail).message || detail; } catch {}
+    return new Response(`GitHub: ${detail}`, { status: ghRes.status, headers: cors });
   },
 };
